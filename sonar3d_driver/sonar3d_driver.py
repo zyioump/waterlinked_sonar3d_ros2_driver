@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 
+import collections
 import dataclasses
 import ipaddress
 import json
 import math
 import os
 import socket
+import time
 
 from ament_index_python.packages import get_package_share_directory
 import cv2 as cv
@@ -51,6 +53,8 @@ class Sonar3d_driver(Node):
         self.declare_parameter("health.check_interval", 3.0)
         self.declare_parameter("health.request_timeout", 1.0)
         self.declare_parameter("ntp.sync_timeout", 5.0)
+        # window of the pointcloud rate in /diagnostics (shown by the UI) [s]
+        self.declare_parameter("diagnostics.rate_window", 5.0)
         self.declare_parameter(
             "config_file",
             os.path.join(get_package_share_directory("sonar3d_driver"), "config", "sonar3d.yaml"),
@@ -65,6 +69,9 @@ class Sonar3d_driver(Node):
             "health.request_timeout"
         ).value
         self.ntp_sync_timeout = self.get_parameter("ntp.sync_timeout").value
+        self.rate_window = self.get_parameter("diagnostics.rate_window").value
+        # publication times of the pointclouds over the rate window, monotonic [s]
+        self.pointcloud_times = collections.deque()
         # Created lazily so the driver can start while the sonar is down
         self.sonar = None
 
@@ -156,11 +163,28 @@ class Sonar3d_driver(Node):
         self.diagnostics.add("acoustics", self.acoustics_diagnostic)
         self.diagnostics.add("time sync", self.time_sync_diagnostic)
         self.diagnostics.add("protocol", self.protocol_diagnostic)
+        self.diagnostics.add("rate", self.rate_diagnostic)
 
         self.get_logger().info(
             f"Sonar3d driver started for {self.sonar_ip} "
             f"via interface {self.interface_ip}"
         )
+
+    def pointcloud_rate(self):
+        """Pointclouds published per second over the rate window, 0 with less than two."""
+        now = time.monotonic()
+        times = self.pointcloud_times
+        while times and now - times[0] > self.rate_window:
+            times.popleft()
+        if len(times) < 2 or times[-1] == times[0]:
+            return 0.0
+        return (len(times) - 1) / (times[-1] - times[0])
+
+    def rate_diagnostic(self, status):
+        # pointclouds published, "<rate> Hz" read by the UI; 0 when the sonar is stopped is not
+        # a fault, the connection status says why
+        status.summary(DiagnosticStatus.OK, f"{self.pointcloud_rate():.1f} Hz")
+        return status
 
     def get_interface_ip(self, peer_ip):
         try:
@@ -667,6 +691,8 @@ class Sonar3d_driver(Node):
         pc.header.stamp.sec = timestamp.seconds
         pc.header.stamp.nanosec = timestamp.nanos
         self.pointcloud_pub.publish(pc)
+        self.pointcloud_times.append(time.monotonic())
+        self.pointcloud_rate()  # drops the old times while no diagnostics are sent
 
         new_shape = list(range_img.shape)
         new_shape.append(1)
