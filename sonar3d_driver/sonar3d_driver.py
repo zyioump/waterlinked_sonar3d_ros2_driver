@@ -243,10 +243,8 @@ class Sonar3d_driver(Node):
             "unknown" if self.acoustics_enabled is None
             else "enabled" if self.acoustics_enabled else "disabled"
         )
-        if actual not in ("unknown", desired):
-            status.summary(DiagnosticStatus.WARN, f"{actual} while {desired} requested")
-        else:
-            status.summary(DiagnosticStatus.OK, desired)
+        mismatch = actual not in ("unknown", desired)
+        status.summary(DiagnosticStatus.WARN if mismatch else DiagnosticStatus.OK, "")
         status.add("desired", desired)
         status.add("actual", actual)
         status.add("speed of sound", self.speed_of_sound_text())
