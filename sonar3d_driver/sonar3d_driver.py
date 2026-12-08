@@ -19,6 +19,7 @@ import requests
 import wlsonar
 import wlsonar.range_image_protocol as rip
 from cv_bridge import CvBridge
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile
@@ -212,6 +213,12 @@ class Sonar3d_driver(Node):
             # Send images to the multicast group the driver listens on
             sonar.set_udp_multicast()
             self.get_logger().info("Set Sonar3d UDP output to multicast")
+            # The route to the sonar may have changed while it was unreachable (e.g. its link was
+            # down at startup): listen on the interface that reaches it now
+            interface_ip, sock = self.open_socket(self.sonar_ip)
+            self.sock.close()
+            self.interface_ip, self.sock = interface_ip, sock
+            self.get_logger().info(f"Listening to Sonar3d images via interface {interface_ip}")
             self.sonar = sonar
         return self.sonar
 
@@ -765,8 +772,15 @@ def main(args=None):
 
     try:
         rclpy.spin(driver)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
+
+    # No pinging once the software is closed
+    try:
+        driver.set_acoustics(False)
+        driver.get_logger().info("Stopped Sonar3d acoustics on exit")
+    except SONAR_ERRORS as exc:
+        driver.get_logger().error(f"Failed to stop Sonar3d acoustics on exit: {exc}")
 
     driver.destroy_node()
     rclpy.shutdown()
